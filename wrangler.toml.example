@@ -1,0 +1,32 @@
+# Copy to wrangler.toml (git-ignored) and fill in the placeholders.
+name = "orqestra-sync"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+workers_dev = true
+preview_urls = false
+
+# Optional custom domain (the zone must be on your Cloudflare account):
+# routes = [{ pattern = "sync.example.com", custom_domain = true }]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "orqestra-sync"
+database_id = "<your-d1-database-id>" # printed by `wrangler d1 create orqestra-sync`
+
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "orqestra-sync"
+
+[vars]
+# Where email links point. Leave empty to use the URL the request came in on.
+APP_URL = ""
+# Sender address on a domain verified in Resend.
+EMAIL_FROM = "noreply@example.com"
+EMAIL_FROM_NAME = "Orqestra"
+
+# Secrets (`npx wrangler secret put <NAME>`), never in this file:
+#   OWNER_EMAIL     the first owner; their first sign-in creates the workspace
+#   RESEND_API_KEY  Resend API key
+#   SYNC_TOKEN      optional shared token for chats/sessions/leases; leave unset
+# Local development: put them in .dev.vars (git-ignored), with EMAIL_DEV=1 to
+# keep mail in the local dev_outbox table instead of sending it.

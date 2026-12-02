@@ -1,0 +1,14 @@
+# Local-only config for scripts/test-local.sh: wrangler dev --local never
+# talks to Cloudflare, so the IDs below are placeholders.
+name = "orqestra-sync-test"
+main = "../src/index.ts"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "orqestra-sync"
+database_id = "00000000-0000-4000-8000-000000000000"
+
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "orqestra-sync"
