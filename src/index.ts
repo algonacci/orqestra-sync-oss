@@ -8,6 +8,8 @@
 // optional shared SYNC_TOKEN (chats, sessions and leases only).
 import { Hono } from "hono";
 import { authenticate, mountAuth, mountDev, type Env } from "./auth";
+import { ensureSchema } from "./init";
+import { mountPair } from "./pair";
 import { mountRecords } from "./records";
 import { mountRelay } from "./relay";
 import { mountWeb } from "./web";
@@ -18,6 +20,13 @@ const MAX_CHAT = 8 << 20; // a chat body as Orqestra shows it
 const MAX_SESSION = 64 << 20; // an agent session file
 const UID = /^[a-f0-9-]{8,64}$/;
 const NAME = /^[A-Za-z0-9._-]{1,128}$/;
+
+app.use("*", async (c, next) => {
+  // Every route touches the database, so the tables exist before any of them
+  // runs: a fresh deploy with an empty D1 database works on its first request.
+  await ensureSchema(c.env);
+  await next();
+});
 
 app.use("/v1/*", async (c, next) => {
   const auth = await authenticate(c);
@@ -42,6 +51,7 @@ app.use("/v1/sessions/*", full);
 app.use("/v1/leases/*", full);
 
 mountAuth(app);
+mountPair(app);
 mountDev(app);
 mountWeb(app);
 mountRecords(app);

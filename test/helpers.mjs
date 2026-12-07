@@ -1,6 +1,7 @@
 // Small HTTP helpers shared by the contract tests. No dependencies: Node's
 // fetch and node:test only.
 import assert from "node:assert/strict";
+import http from "node:http";
 
 export async function call(base, method, path, { token, json, form, headers = {}, body } = {}) {
   const h = { ...headers };
@@ -25,6 +26,35 @@ export async function call(base, method, path, { token, json, form, headers = {}
 export async function outbox(base, email) {
   const r = await call(base, "GET", `/dev/outbox?email=${encodeURIComponent(email)}`);
   return r.status === 200 ? r.text : null;
+}
+
+// callHost is call with a made-up Host header: the claim routes decide by the
+// host they were reached on, and fetch cannot change it (undici keeps the
+// real one), so this goes through node:http.
+export function callHost(base, method, path, host, { json } = {}) {
+  const u = new URL(base);
+  const body = json === undefined ? undefined : JSON.stringify(json);
+  const headers = { host };
+  if (body !== undefined) {
+    headers["content-type"] = "application/json";
+    headers["content-length"] = Buffer.byteLength(body);
+  }
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: u.hostname, port: u.port, path, method, headers }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (d) => (text += d));
+      res.on("end", () => {
+        let data = null;
+        try {
+          data = JSON.parse(text);
+        } catch {}
+        resolve({ status: res.statusCode, data, text });
+      });
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
 }
 
 export const linkToken = (mail, path) => {

@@ -28,6 +28,15 @@ CREATE TABLE IF NOT EXISTS login_requests (
 );
 CREATE INDEX IF NOT EXISTS login_requests_email ON login_requests (email, created_ms);
 
+-- The phone's half of a pair request: a 32-byte hex nonce it picks when it
+-- claims. The check code both sides show is derived from it and the poll
+-- secret, so a code read off the QR alone cannot be compared. Kept apart from
+-- login_requests, which the email flow uses too.
+CREATE TABLE IF NOT EXISTS pair_nonces (
+  request_id TEXT PRIMARY KEY,
+  nonce TEXT NOT NULL
+);
+
 -- A signed-in device. Revoking one signs only that device out.
 CREATE TABLE IF NOT EXISTS devices (
   id TEXT PRIMARY KEY,

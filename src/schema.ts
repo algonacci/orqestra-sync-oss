@@ -1,0 +1,30 @@
+// Generated from sql/*.sql by scripts/gen-schema.mjs. Do not edit: run
+// `npm run schema` instead. Statements run once per Worker isolate, so a new
+// deploy (or a new local dev database) creates its own tables.
+export const SCHEMA: string[] = [
+  "CREATE TABLE IF NOT EXISTS chats ( uid TEXT PRIMARY KEY, updated_ms INTEGER NOT NULL, device TEXT NOT NULL, size INTEGER NOT NULL )",
+  "CREATE INDEX IF NOT EXISTS chats_updated ON chats (updated_ms)",
+  "CREATE TABLE IF NOT EXISTS leases ( uid TEXT PRIMARY KEY, device TEXT NOT NULL, expires_ms INTEGER NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS users ( id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '', created_ms INTEGER NOT NULL, last_login_ms INTEGER )",
+  "CREATE TABLE IF NOT EXISTS login_requests ( id TEXT PRIMARY KEY, email TEXT NOT NULL, link_hash TEXT NOT NULL UNIQUE, poll_hash TEXT NOT NULL UNIQUE, code TEXT NOT NULL, device TEXT NOT NULL, ip TEXT NOT NULL DEFAULT '', created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL, approved_user TEXT, approved_ms INTEGER, issued_ms INTEGER )",
+  "CREATE INDEX IF NOT EXISTS login_requests_email ON login_requests (email, created_ms)",
+  "CREATE TABLE IF NOT EXISTS pair_nonces ( request_id TEXT PRIMARY KEY, nonce TEXT NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS devices ( id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_ms INTEGER NOT NULL, last_seen_ms INTEGER NOT NULL, revoked_ms INTEGER )",
+  "CREATE INDEX IF NOT EXISTS devices_user ON devices (user_id)",
+  "CREATE TABLE IF NOT EXISTS workspaces ( id TEXT PRIMARY KEY, name TEXT NOT NULL, created_ms INTEGER NOT NULL )",
+  "CREATE TABLE IF NOT EXISTS members ( workspace_id TEXT NOT NULL REFERENCES workspaces(id), user_id TEXT NOT NULL REFERENCES users(id), role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'member')), created_ms INTEGER NOT NULL, PRIMARY KEY (workspace_id, user_id) )",
+  "CREATE TABLE IF NOT EXISTS invites ( id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id), email TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin', 'member')), entities TEXT NOT NULL DEFAULT '[]', invited_by TEXT NOT NULL REFERENCES users(id), created_ms INTEGER NOT NULL, accepted_ms INTEGER, revoked_ms INTEGER )",
+  "CREATE INDEX IF NOT EXISTS invites_email ON invites (email)",
+  "CREATE TABLE IF NOT EXISTS entity_access ( workspace_id TEXT NOT NULL, user_id TEXT NOT NULL, entity_id TEXT NOT NULL, PRIMARY KEY (workspace_id, user_id, entity_id) )",
+  "CREATE TABLE IF NOT EXISTS records ( ws TEXT NOT NULL, kind TEXT NOT NULL, id TEXT NOT NULL, rev INTEGER NOT NULL, updated_ms INTEGER NOT NULL, device TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, body TEXT NOT NULL, PRIMARY KEY (ws, kind, id) )",
+  "CREATE INDEX IF NOT EXISTS records_rev ON records (ws, rev)",
+  "CREATE TABLE IF NOT EXISTS relay_approvals ( ws TEXT NOT NULL, id TEXT NOT NULL, chat_uid TEXT NOT NULL, device TEXT NOT NULL, tool TEXT NOT NULL, summary TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open', 'answered', 'closed')), decision TEXT CHECK (decision IN ('allow', 'deny')), answered_by TEXT, closed_as TEXT, PRIMARY KEY (ws, id) )",
+  "CREATE INDEX IF NOT EXISTS relay_approvals_state ON relay_approvals (ws, state, created_ms)",
+  "CREATE TABLE IF NOT EXISTS relay_jobs ( ws TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('message', 'new_chat')), chat_uid TEXT, project_id TEXT, runtime TEXT, device TEXT NOT NULL, text TEXT NOT NULL, created_by TEXT NOT NULL, created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'claimed', 'done', 'failed')), claimed_by TEXT, claimed_ms INTEGER, error TEXT, PRIMARY KEY (ws, id) )",
+  "CREATE INDEX IF NOT EXISTS relay_jobs_claim ON relay_jobs (ws, device, state, created_ms)",
+  "CREATE INDEX IF NOT EXISTS relay_jobs_updated ON relay_jobs (ws, updated_ms)",
+  "CREATE TABLE IF NOT EXISTS web_logins ( id TEXT PRIMARY KEY, email TEXT NOT NULL, link_hash TEXT NOT NULL UNIQUE, code TEXT NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL, used_ms INTEGER )",
+  "CREATE INDEX IF NOT EXISTS web_logins_email ON web_logins (email, created_ms)",
+  "CREATE TABLE IF NOT EXISTS web_sessions ( token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL )",
+  "CREATE INDEX IF NOT EXISTS web_sessions_user ON web_sessions (user_id)",
+];
