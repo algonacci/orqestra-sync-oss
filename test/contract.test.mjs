@@ -214,6 +214,101 @@ test("contract", { skip }, async (t) => {
     assert.equal((await call(base, "GET", "/v1/me", { token: member.token })).status, 401);
   });
 
+  await t.test("pair: a phone signs in by scanning a QR code", async () => {
+    const pair = (token) => call(base, "POST", "/v1/pair", { token, json: {} });
+    const claim = (id, poll_token, device, nonce = "a".repeat(64)) =>
+      call(base, "POST", "/auth/pair/claim", { json: { request_id: id, poll_token, device, nonce } });
+    const show = (id, token) => call(base, "GET", `/v1/pair/${id}`, { token });
+    const decide = (id, token, what) => call(base, "POST", `/v1/pair/${id}/${what}`, { token });
+
+    // Any signed-in user may pair a device, members included.
+    const inv = await call(base, "POST", `/v1/workspaces/${ws}/invites`, { token: a.token, json: { email: "member2@example.com", role: "member" } });
+    assert.equal(inv.status, 200, inv.text);
+    const pairMember = await signIn(base, "member2@example.com", "desk-c");
+    const fromMember = await pair(pairMember.token);
+    assert.equal(fromMember.status, 200, fromMember.text);
+
+    const p = await pair(a.token);
+    assert.equal(p.status, 200, p.text);
+    assert.equal(p.data.request_id.length, 36);
+    assert.equal(p.data.poll_token.length, 64);
+    assert.ok(p.data.expires_ms > Date.now() && p.data.expires_ms <= Date.now() + 121_000);
+    const id = p.data.request_id;
+
+    // Nothing is claimed yet, so there is nothing to approve.
+    assert.deepEqual((await show(id, a.token)).data, { status: "pending" });
+    assert.equal((await decide(id, a.token, "approve")).status, 409, "approved before a phone claimed it");
+
+    // Another user cannot see or decide on it.
+    assert.equal((await show(id, b.token)).status, 404);
+    assert.equal((await decide(id, b.token, "approve")).status, 404);
+    assert.equal((await decide(id, b.token, "deny")).status, 404);
+
+    // A wrong secret and a bad device name are refused.
+    const wrong = await claim(id, "0".repeat(64), "phone-qr");
+    assert.equal(wrong.status, 404);
+    assert.equal(wrong.data.status, "invalid");
+    assert.equal((await claim(id, p.data.poll_token, "bad/name")).status, 400);
+
+    // The nonce is the phone's, and required: without it there is no code to
+    // compare on the desktop.
+    const noNonce = await call(base, "POST", "/auth/pair/claim", { json: { request_id: id, poll_token: p.data.poll_token, device: "phone-qr" } });
+    assert.equal(noNonce.status, 400, noNonce.text);
+    for (const bad of ["", "xyz", "A".repeat(64), "a".repeat(63), "a".repeat(65)]) {
+      assert.equal((await claim(id, p.data.poll_token, "phone-qr", bad)).status, 400, `nonce ${JSON.stringify(bad)}`);
+    }
+    // A refused claim stores no nonce and claims nothing.
+    assert.deepEqual((await show(id, a.token)).data, { status: "pending" });
+
+    const nonce = "0123456789abcdef".repeat(4);
+    const c1 = await claim(id, p.data.poll_token, "phone-qr", nonce);
+    assert.equal(c1.status, 200);
+    assert.equal(c1.data.status, "claimed");
+    const c2 = await claim(id, p.data.poll_token, "phone-qr", "b".repeat(64));
+    assert.equal(c2.status, 404, "claimed twice");
+    assert.deepEqual((await show(id, a.token)).data, { status: "claimed", device: "phone-qr", nonce });
+    // Another user still cannot read it, nonce included.
+    assert.equal((await show(id, b.token)).status, 404);
+
+    assert.equal((await decide(id, a.token, "approve")).data.status, "approved");
+    assert.equal((await decide(id, a.token, "approve")).status, 409, "approved twice");
+    assert.equal((await decide(id, a.token, "deny")).status, 409, "denied after approval");
+    assert.equal((await show(id, a.token)).data.status, "approved");
+
+    // The phone gets its token once, then signs in like the email flow.
+    const poll = { request_id: id, poll_token: p.data.poll_token };
+    const ok = await call(base, "POST", "/auth/poll", { json: poll });
+    assert.equal(ok.data.status, "ok", ok.text);
+    assert.equal(ok.data.token.length, 64);
+    const me = await call(base, "GET", "/v1/me", { token: ok.data.token });
+    assert.equal(me.data.user.email, owner);
+    assert.ok(me.data.devices.some((d) => d.id === ok.data.device_id && d.name === "phone-qr"), "the phone's device name");
+    assert.equal((await call(base, "POST", "/auth/poll", { json: poll })).status, 404, "token issued twice");
+
+    // Deny ends the request at once: expired, so claim and approve both fail.
+    const d = await pair(a.token);
+    assert.equal((await claim(d.data.request_id, d.data.poll_token, "phone-denied")).status, 200);
+    assert.equal((await decide(d.data.request_id, a.token, "deny")).data.status, "denied");
+    assert.equal((await show(d.data.request_id, a.token)).data.status, "expired");
+    assert.equal((await claim(d.data.request_id, d.data.poll_token, "phone-denied")).status, 404, "claimed after deny");
+    assert.equal((await decide(d.data.request_id, a.token, "approve")).status, 409, "approved after deny");
+    const expired = await call(base, "POST", "/auth/poll", { json: { request_id: d.data.request_id, poll_token: d.data.poll_token } });
+    assert.equal(expired.data.status, "expired");
+
+    // Unknown IDs and malformed ones answer 404, never a token.
+    assert.equal((await show("no-such-request", a.token)).status, 404);
+    assert.equal((await claim("nope", "x", "phone", "c".repeat(64))).status, 404);
+
+    if (legacy) {
+      assert.equal((await pair(legacy)).status, 400, "the shared token cannot pair a device");
+      assert.equal((await show(id, legacy)).status, 400);
+    }
+
+    // At most 10 pair requests per user per hour.
+    for (let i = 0; i < 10; i++) assert.equal((await pair(b.token)).status, 200, `pair ${i}`);
+    assert.equal((await pair(b.token)).status, 429);
+  });
+
   await t.test("web: sign-in, users, Memory page has no upload", async () => {
     const origin = new URL(base).origin;
     assert.equal((await call(base, "GET", "/web/memory")).headers.get("location"), "/web/login");

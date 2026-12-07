@@ -1,0 +1,15 @@
+# Copy to .dev.vars (git-ignored) for `wrangler dev`. Placeholders are fine
+# locally: EMAIL_DEV=1 keeps mail in the dev_outbox table instead of sending it.
+EMAIL_DEV=1
+OWNER_EMAIL=you@example.com
+
+# Required on any internet-facing deploy: without it a public host refuses the
+# first-device claim, so no one can take the server (see "Claim a brand-new
+# server" in README.md).
+# SETUP_CODE=choose-a-long-random-value
+
+# Optional, only to send real sign-in mail from a local Worker:
+# RESEND_API_KEY=re_...
+# EMAIL_FROM=noreply@example.com
+# EMAIL_FROM_NAME=Orqestra
+# APP_URL=https://sync.example.com

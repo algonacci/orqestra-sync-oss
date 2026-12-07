@@ -9,6 +9,9 @@
 //      run no script and sign no one in; without JavaScript the page shows
 //      the button.
 //   3. The device polls POST /auth/poll and receives its token once.
+// A server with no users yet has no one to email, so the first device claims
+// it instead: POST /auth/status says whether that is still possible and
+// POST /auth/claim makes that device the owner in one conditional INSERT.
 // Only SHA-256 hashes of the link, poll secret and device token reach D1.
 // Links live 15 minutes and work once. Mail goes through the Resend HTTP API,
 // or into the dev_outbox table when EMAIL_DEV=1.
@@ -19,6 +22,7 @@ export type Bindings = {
   BLOBS: R2Bucket;
   SYNC_TOKEN?: string; // the old shared token, until every device signed in
   OWNER_EMAIL?: string; // the first owner; creates the first workspace
+  SETUP_CODE?: string; // secret a device must send to claim a server with no users yet
   APP_URL?: string; // where email links point, e.g. https://sync.example.com
   RESEND_API_KEY?: string; // secret
   RESEND_API_URL?: string; // optional, defaults to https://api.resend.com
@@ -36,6 +40,31 @@ export type Env = {
 const LINK_MS = 15 * 60 * 1000;
 const SEEN_EVERY_MS = 10 * 60 * 1000;
 const DEVICE = /^[A-Za-z0-9._ -]{1,64}$/;
+const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+// localHost: the request came from the owner's own machine or network, where
+// the first device may claim a server that has no SETUP_CODE. A public host
+// gets no free claim: whoever finds the URL first would otherwise become the
+// owner, so such a deploy must set the code.
+export function localHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!h) return false;
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1") return true;
+  if (h.endsWith(".local") || h.endsWith(".ts.net")) return true;
+  const m = IPV4.exec(h);
+  if (!m) return false;
+  const o = m.slice(1, 5).map(Number);
+  if (o.some((n) => n > 255)) return false;
+  return (
+    o[0] === 10 || // 10/8
+    (o[0] === 172 && o[1] >= 16 && o[1] <= 31) || // 172.16/12
+    (o[0] === 192 && o[1] === 168) || // 192.168/16
+    (o[0] === 100 && o[1] >= 64 && o[1] <= 127) // 100.64/10, CGNAT and Tailscale
+  );
+}
+
+// claimable: no code is needed when the request stays on the owner's network.
+const claimable = (c: Context<Env>) => !!c.env.SETUP_CODE || localHost(new URL(c.req.url).hostname);
 
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 export const randomToken = () => hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -68,7 +97,9 @@ export async function mayJoin(env: Bindings, email: string): Promise<boolean> {
 }
 
 // welcome makes the user, then applies the owner bootstrap and open invites.
-export async function welcome(env: Bindings, email: string, now: number): Promise<string> {
+// owner forces the bootstrap: the claim route's first device is the owner
+// even when OWNER_EMAIL is unset.
+export async function welcome(env: Bindings, email: string, now: number, owner = false): Promise<string> {
   let user = await env.DB.prepare("SELECT id FROM users WHERE email = ?").bind(email).first<{ id: string }>();
   if (!user) {
     user = { id: crypto.randomUUID() };
@@ -77,7 +108,7 @@ export async function welcome(env: Bindings, email: string, now: number): Promis
   } else {
     await env.DB.prepare("UPDATE users SET last_login_ms = ? WHERE id = ?").bind(now, user.id).run();
   }
-  if (env.OWNER_EMAIL && normalizeEmail(env.OWNER_EMAIL) === email) {
+  if (owner || (env.OWNER_EMAIL && normalizeEmail(env.OWNER_EMAIL) === email)) {
     const ws = await env.DB.prepare("SELECT id FROM workspaces LIMIT 1").first<{ id: string }>();
     if (!ws) {
       const id = crypto.randomUUID();
@@ -159,6 +190,48 @@ export async function authenticate(c: Context<Env>): Promise<Auth | null> {
 }
 
 export function mountAuth(app: Hono<Env>) {
+  // GET /auth/status (no auth): does this server have an owner yet, and does
+  // claiming it need the setup code? A desktop that has only the server URL
+  // asks this first, then either claims or falls back to the email sign-in.
+  // A public host without SETUP_CODE says yes while it is unclaimed: its claim
+  // is refused until the owner sets one, and the desktop may as well ask.
+  app.get("/auth/status", async (c) => {
+    const row = await c.env.DB.prepare("SELECT 1 FROM users LIMIT 1").first();
+    return c.json({ claimed: !!row, setup_code_required: !row && (!!c.env.SETUP_CODE || !claimable(c)) });
+  });
+
+  // POST /auth/claim (no auth): the first device to reach a brand-new server
+  // becomes its owner, with no email to type. That is safe only while the
+  // server has no user at all, so the whole claim is one conditional INSERT:
+  // of two racing claims exactly one inserts a row and the other gets 409.
+  // Off the owner's own network it needs SETUP_CODE, or anyone who finds the
+  // URL would take the server.
+  app.post("/auth/claim", async (c) => {
+    const body = await c.req.json<{ device?: string; setup_code?: string }>().catch(() => ({} as { device?: string; setup_code?: string }));
+    const device = (body.device ?? "").trim();
+    if (!DEVICE.test(device)) return c.json({ error: "invalid device name" }, 400);
+    if (!c.env.SETUP_CODE && !localHost(new URL(c.req.url).hostname)) {
+      return c.json({ error: "set SETUP_CODE to claim this server" }, 403);
+    }
+    if (c.env.SETUP_CODE && !equal(String(body.setup_code ?? ""), c.env.SETUP_CODE)) {
+      return c.json({ error: "wrong setup code" }, 403);
+    }
+    const now = Date.now();
+    const email = c.env.OWNER_EMAIL ? normalizeEmail(c.env.OWNER_EMAIL) : "owner@local";
+    const userId = crypto.randomUUID();
+    const ins = await c.env.DB.prepare(
+      "INSERT INTO users (id, email, created_ms, last_login_ms) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users)",
+    ).bind(userId, email, now, now).run();
+    if (ins.meta.changes !== 1) return c.json({ error: "already claimed" }, 409);
+    await welcome(c.env, email, now, true); // the workspace, exactly as the first sign-in makes it
+    const token = randomToken();
+    const deviceId = crypto.randomUUID();
+    await c.env.DB.prepare(
+      "INSERT INTO devices (id, user_id, name, token_hash, created_ms, last_seen_ms) VALUES (?, ?, ?, ?, ?, ?)",
+    ).bind(deviceId, userId, device, await sha256(token), now, now).run();
+    return c.json({ status: "ok", token, device_id: deviceId, ...(await me(c.env, userId)) });
+  });
+
   app.post("/auth/start", async (c) => {
     const body = await c.req.json<{ email?: string; device?: string }>().catch(() => ({} as { email?: string; device?: string }));
     const raw = body.email ?? "";
